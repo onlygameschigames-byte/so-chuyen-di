@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Sổ chuyến đi"><link rel="apple-touch-icon" href="icon.png">
+<title>Sổ chuyến đi</title>
+<meta name="claude:search" content="Ứng dụng lên kế hoạch du lịch bằng tiếng Việt: lịch trình theo ngày, kho địa điểm ăn chơi, ghi chi phí và chia tiền. Nhiều người cùng chỉnh sửa. Trip planner and expense splitter.">
+<link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700&family=Be+Vietnam+Pro:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* sổ tay mùa đông: một cột, thanh tab, thẻ theo dòng thời gian */
+:root{--bg:#eef2f6;--card:#fff;--ink:#17222f;--mute:#5d6b7a;--line:#d5dde6;--accent:#a8302b;--gold:#8a6410}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f151d;--card:#19222d;--ink:#eaf0f6;--mute:#95a4b5;--line:#2d3947;--accent:#e0675c;--gold:#dcb45a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f151d;--card:#19222d;--ink:#eaf0f6;--mute:#95a4b5;--line:#2d3947;--accent:#e0675c;--gold:#dcb45a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Be Vietnam Pro",system-ui,sans-serif}
+main,header,nav{max-width:760px;margin:0 auto;padding:0 16px}
+h1,h2{font-family:"Shippori Mincho",serif;margin:0;text-wrap:balance}h1{font-size:24px;padding-top:18px}h2{font-size:19px}
+.mute{color:var(--mute);font-size:13px}.money{color:var(--gold);font-weight:700;font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 11px}
+button{cursor:pointer}button.pri{background:var(--accent);border-color:var(--accent);color:var(--card);font-weight:700}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav{display:flex;gap:6px;position:sticky;top:0;background:var(--bg);padding-top:10px;padding-bottom:10px;z-index:2}
+nav button{flex:1;padding:8px 2px;font-size:13px}.bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--gold)}.bar.over i{background:var(--accent)}.warn{color:var(--accent);font-size:13px}.done{text-decoration:line-through;color:var(--mute)}.tick{width:20px;height:20px;padding:0}nav button[aria-selected=true]{background:var(--ink);color:var(--bg);font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.between{justify-content:space-between}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0;overflow-wrap:anywhere}
+.days{display:flex;gap:6px;overflow-x:auto;padding:4px 0}.days button{flex:none;line-height:1.25;font-size:13px}.days button[aria-pressed=true]{border-color:var(--accent);border-width:2px;font-weight:700}
+.time{font-weight:700;color:var(--accent);margin-right:8px;font-variant-numeric:tabular-nums}
+a{color:var(--accent)}.small{font-size:13px;padding:5px 9px}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;width:min(420px,94vw)}
+dialog label{display:block;font-size:13px;margin:8px 0;color:var(--mute)}dialog input,dialog select,dialog textarea{width:100%}
+dialog .checks label{display:inline-flex;gap:6px;margin-right:12px;color:var(--ink)}dialog .checks input{width:auto}
+.note{border-left:3px solid var(--gold);padding-left:10px}
+</style></head><body>
+<header><h1 id="title">Sổ chuyến đi</h1><div class="mute" id="sub">Đang tải…</div></header>
+<nav id="nav" role="tablist"></nav>
+<main id="main"></main>
+<dialog id="dlg"><form id="form"></form></dialog>
+<script>
+const $=s=>document.querySelector(s),esc=v=>String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const TYPES={an:"Ăn uống",thamquan:"Tham quan",choi:"Vui chơi",cafe:"Cà phê",mua:"Mua sắm",onsen:"Onsen",khac:"Đi lại / khác"};
+let desk=null,inst="",S={meta:null,places:[],items:[],expenses:[],packing:[]},db=null,ai=null,tab="plan",day=0,fCity="",fType="",found=[],busy=false,msg="",armed="",loaded={};
+const nf=n=>Math.round(n).toLocaleString("vi-VN"),vnd=n=>nf(n)+" VNĐ";
+const price=n=>`<span class="money">${vnd(n)}</span>`;
+const map=q=>"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(q);
+const gsearch=c=>map("địa điểm ăn uống tham quan "+c+" Việt Nam");
+const dateOf=i=>{const d=new Date(S.meta.start+"T00:00:00Z");d.setUTCDate(d.getUTCDate()+i);return d};
+const dshort=i=>{const d=dateOf(i);return String(d.getUTCDate()).padStart(2,"0")+"/"+String(d.getUTCMonth()+1).padStart(2,"0")};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const cityList=()=>[...new Set([...S.meta.cities.map((c,i)=>cityOf(i)),...S.places.map(p=>p.city)])].filter(Boolean);
+async function write(fn){try{await fn();msg=""}catch(e){msg="Không lưu được. Bạn có thể chỉ có quyền xem, hoặc mất mạng.";render()}}
+function put(col,obj){const o={...obj};o.id=o.id||uid();
+ if(db)return write(()=>db.doc(col+"/"+o.id).set(o));
+ const a=S[col],i=a.findIndex(x=>x.id===o.id);i<0?a.push(o):a[i]=o;persist();render()}
+function del(col,id){if(db)return write(()=>db.doc(col+"/"+id).delete());S[col]=S[col].filter(x=>x.id!==id);persist();render()}
+function setMeta(patch){const m={...S.meta,...patch};if(db)return write(()=>db.doc("trip/meta").set(m));S.meta=m;persist();render()}
+const names=v=>[...new Set(String(v).split(/[\n,;]+/).map(s=>s.trim()).filter(Boolean))];
+const fixMeta=m=>({...m,members:names((m.members||[]).join("\n")).length?names((m.members||[]).join("\n")):["Tôi"]});
+const cityOf=i=>S.meta.cities[i]||S.meta.name||"";
+const CATS={an:"Ăn uống",di:"Đi lại",o:"Chỗ ở",choi:"Vui chơi / vé",mua:"Mua sắm",khac:"Khác"};
+const https=u=>/^https:\/\//.test(u||"");
+const tiktok=q=>"https://www.tiktok.com/search?q="+encodeURIComponent(q);
+const ext=(u,t)=>`<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`;
+const stars=p=>+p.rating?` · <b>${esc(p.rating)}★</b>${p.ratingSrc?" (theo "+esc(p.ratingSrc)+")":""}`:"";
+const hours=p=>p.open&&p.close?` · mở ${esc(p.open)}–${esc(p.close)}`:"";
+const closedAt=x=>{if(!x.time||!x.open||!x.close||x.open===x.close)return false;return x.open<x.close?(x.time<x.open||x.time>=x.close):(x.time<x.open&&x.time>=x.close)};
+const hhmm=v=>/^\d{2}:\d{2}$/.test(v||"")?v:"";
+function route(list,city){const q=list.map(x=>x.q||x.title+" "+city);if(q.length<2)return"";
+ const p=new URLSearchParams({api:"1",origin:q[0],destination:q[q.length-1]});if(q.length>2)p.set("waypoints",q.slice(1,-1).slice(0,9).join("|"));
+ return "https://www.google.com/maps/dir/?"+p}
+function parseMaps(text){const url=((text.match(/https?:\/\/\S+/)||[])[0]||"").replace(/^http:/,"https:");
+ const dec=v=>{try{return decodeURIComponent(v.replace(/\+/g," "))}catch(e){return v}};
+ const isCoord=v=>/^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$/.test(v);
+ let name="",coord="";
+ const pl=url.match(/\/maps\/(?:place|search)\/([^/@?]+)/);if(pl)name=dec(pl[1]);
+ const qm=url.match(/[?&](?:q|query)=([^&#]+)/);if(!name&&qm)name=dec(qm[1]);
+ const c=url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||url.match(/\/(-?\d+\.\d+),\+?(-?\d+\.\d+)/);
+ if(c)coord=c[1]+","+c[2];
+ if(isCoord(name)){coord=coord||name.replace(/\s/g,"");name=""}
+ if(!name)name=text.replace(/https?:\/\/\S+/g,"").split("\n").map(s=>s.trim()).filter(Boolean)[0]||"";
+ return{url,name:name.slice(0,120),coord}}
+const dayItems=i=>S.items.filter(x=>x.day===i).sort((a,b)=>(a.time||"99").localeCompare(b.time||"99"));
+const delBtn=(col,id)=>`<button class="small" data-a="del" data-col="${col}" data-id="${esc(id)}">${armed===id?"Bấm lần nữa để xoá":"Xoá"}</button>`;
+
+function vPlan(){const m=S.meta,list=dayItems(day),sum=list.reduce((s,x)=>s+(+x.cost||0),0),r=route(list,cityOf(day));
+ return `<div class="days">${m.cities.map((c,i)=>`<button data-a="day" data-i="${i}" aria-pressed="${i===day}">${dshort(i)}<br>${esc(cityOf(i))}</button>`).join("")}</div>
+ <div class="row between"><h2>Ngày ${day+1}: ${esc(cityOf(day))}</h2><button class="small" data-a="city">Đổi tỉnh/thành</button></div>
+ <div class="mute">Dự tính 1 người: ${price(sum)}</div>
+ <div class="row" style="margin-top:8px"><button class="pri" data-a="auto">Tự xếp lịch ngày này</button><button data-a="editItem">Thêm hoạt động</button>${r?ext(r,"Đường đi cả ngày"):""}</div>
+ ${list.length>5?`<div class="mute">Điện thoại có thể chỉ hiện vài điểm dừng trên đường đi cả ngày. Khi đó dùng "Chỉ đường" ở từng chỗ.</div>`:""}
+ ${list.map(x=>`<div class="card"><div><span class="time">${esc(x.time)}</span><b>${esc(x.title)}</b></div>
+ <div class="mute">${esc(TYPES[x.type]||"")}${hours(x)}${x.note?" · "+esc(x.note):""}</div>${closedAt(x)?`<div class="warn">Giờ này có thể chỗ chưa mở hoặc đã đóng cửa.</div>`:""}<div>${price(+x.cost||0)}</div>
+ <div class="row">${ext(map(x.q||x.title+" "+cityOf(day)),"Chỉ đường")}<button class="small" data-a="editItem" data-id="${esc(x.id)}">Sửa</button>${delBtn("items",x.id)}</div></div>`).join("")||`<div class="card">Ngày này chưa có gì. Lưu vài địa điểm ở tab Địa điểm rồi bấm "Tự xếp lịch".</div>`}`}
+
+let fSrc="";
+function vPlaces(){const list=S.places.filter(p=>(!fCity||p.city===fCity)&&(!fType||p.type===fType)).sort((a,b)=>(+b.rating||0)-(+a.rating||0));
+ const opt=(v,t,c)=>`<option value="${esc(v)}" ${v===c?"selected":""}>${esc(t)}</option>`,city=fCity||cityOf(day);
+ return `<div class="row"><select id="fc" aria-label="Tỉnh/thành">${opt("","Mọi tỉnh/thành",fCity)}${cityList().map(c=>opt(c,c,fCity)).join("")}</select>
+ <select id="ft" aria-label="Loại">${opt("","Mọi loại",fType)}${Object.entries(TYPES).map(([k,v])=>opt(k,v,fType)).join("")}</select></div>
+ <div class="row" style="margin-top:8px"><button class="pri" data-a="paste">Thêm từ link Google Maps</button><button data-a="editPlace">Tự nhập</button></div>
+ ${ai?`<div class="row" style="margin-top:8px"><select id="fs" aria-label="Kiểu tìm">${opt("","Đánh giá cao",fSrc)}${opt("tiktok","Đang hot trên mạng / TikTok",fSrc)}</select><button class="pri" data-a="find" ${busy?"disabled":""}>${busy?"Đang tìm trên web…":"Tự tìm ở "+esc(city)}</button></div>`:""}
+ <div class="row" style="margin-top:8px">${ext(gsearch(city),"Tìm trên Google Maps")}${ext(tiktok("ăn chơi "+city),"Tìm trên TikTok")}</div>
+ <p class="mute">Giá tính cho mỗi người. Điểm sao do app tìm được lấy từ bài viết trên web, có thể cũ. Mở Google Maps để xem điểm và giờ mở cửa mới nhất.</p>
+ ${found.length>1?`<button data-a="keepAll">Lưu tất cả ${found.length} gợi ý</button>`:""}
+ ${found.map((p,i)=>`<div class="card note"><b>${esc(p.name)}</b> <span class="mute">Gợi ý mới · ${esc(TYPES[p.type])}${stars(p)}${hours(p)}</span><div>${esc(p.note)}</div><div>${price(p.cost)}</div><div class="row">${ext(map(p.q),"Google Maps")}${ext(tiktok(p.name+" "+p.city),"Review TikTok")}${https(p.link)?ext(p.link,"Nguồn"):""}<button class="small pri" data-a="keep" data-i="${i}">Lưu vào kho</button></div></div>`).join("")}
+ ${list.map(p=>`<div class="card"><b>${esc(p.name)}</b><div class="mute">${esc(p.city)} · ${esc(TYPES[p.type]||"")}${stars(p)}${hours(p)}${p.note?" · "+esc(p.note):""}</div><div>${price(+p.cost||0)}</div>
+ <div class="row">${ext(https(p.maps)?p.maps:map(p.q||p.name+" "+p.city),"Google Maps")}${ext(tiktok(p.name+" "+p.city),"Review TikTok")}${https(p.link)?ext(p.link,"Link đã lưu"):""}
+ <button class="small pri" data-a="toPlan" data-id="${esc(p.id)}">Đưa vào lịch</button>${ai?`<button class="small" data-a="enrich" data-id="${esc(p.id)}" ${busy?"disabled":""}>Tra thông tin</button>`:""}<button class="small" data-a="editPlace" data-id="${esc(p.id)}">Sửa</button>${delBtn("places",p.id)}</div></div>`).join("")||`<div class="card">Chưa có địa điểm nào khớp bộ lọc.</div>`}`}
+
+function placeForm(p){ask(p.id?"Sửa địa điểm":"Địa điểm mới",[["name","Tên",p.name||""],["city","Tỉnh/thành",p.city||fCity||cityOf(day)],["type","Loại",p.type||"an","sel",typeOpts],["cost","Giá 1 người (VNĐ)",p.cost||0,"number"],["rating","Điểm sao (nếu biết)",p.rating||"","number"],["open","Giờ mở cửa",p.open||"","time"],["close","Giờ đóng cửa",p.close||"","time"],["link","Link TikTok / YouTube",p.link||"","url"],["note","Ghi chú",p.note||""]],
+ r=>put("places",{...p,...r,cost:+r.cost||0,rating:Math.min(5,+r.rating||0),q:r.name===p.name&&p.q?p.q:r.name+" "+r.city}))}
+function pasteForm(text,err){ask("Thêm từ link Google Maps",[["text",err||"Dán link (hoặc cả đoạn chia sẻ) từ Google Maps",text||"","area"],["name","Tên chỗ (cần nhập nếu là link ngắn maps.app.goo.gl)",""]],
+ r=>{const g=parseMaps(r.text),name=r.name.trim()||g.name;
+ if(!g.url)return pasteForm(r.text,"Chưa thấy link. Dán lại link Google Maps");
+ if(!name)return pasteForm(r.text,"Link này không chứa tên chỗ. Giữ link và nhập thêm tên bên dưới");
+ const city=fCity||cityOf(day);placeForm({name,city,maps:g.url,q:g.coord||name+" "+city})})}
+
+async function enrich(id){const p=S.places.find(x=>x.id===id);if(!p||busy)return;busy=true;msg="Đang tra thông tin "+p.name+"…";render();
+ try{const r=await ai.json(`Search the web for this place in Vietnam: "${p.name}", ${p.city}. Use only facts found in sources; use null when unknown. Reply with JSON only: {"found":boolean,"type":one of ${Object.keys(TYPES).join("|")},"cost":estimated VND per person or null,"rating":star rating out of 5 or null,"ratingSrc":"site that shows that rating" or null,"open":"HH:MM" or null,"close":"HH:MM" or null,"note":"short Vietnamese description"}`,{webSearch:true});
+  const cur=S.places.find(x=>x.id===id);
+  if(!r||!r.found||!cur){msg="Chưa tìm được thông tin chắc chắn về chỗ này."}
+  else{msg="Đã điền các mục còn trống. Kiểm tra lại trước khi đi.";
+   await put("places",{...cur,type:TYPES[r.type]?r.type:cur.type,cost:+cur.cost||+r.cost||0,rating:+cur.rating||Math.min(5,+r.rating||0),ratingSrc:+cur.rating?cur.ratingSrc||"":String(r.ratingSrc||""),open:cur.open||hhmm(r.open),close:cur.close||hhmm(r.close),note:cur.note||String(r.note||"")})}}
+ catch(e){msg="Chưa tra được lúc này. Thử lại sau ít phút."}
+ busy=false;render()}
+
+const toVnd=e=>+e.amount||0;
+function vMoney(){const mem=S.meta.members,n=mem.length||1,plan=S.items.reduce((s,x)=>s+(+x.cost||0),0),spent=S.expenses.reduce((s,e)=>s+toVnd(e),0);
+ const bal=Object.fromEntries(mem.map(m=>[m,0]));
+ S.expenses.forEach(e=>{const sp=(e.split||[]).filter(m=>m in bal);if(!(e.payer in bal)||!sp.length)return;const v=toVnd(e);bal[e.payer]+=v;sp.forEach(m=>bal[m]-=v/sp.length)});
+ const owe=[],get=[];for(const[m,v]of Object.entries(bal)){if(v<-1)owe.push([m,-v]);if(v>1)get.push([m,v])}
+ const pay=[];let i=0,j=0;while(i<owe.length&&j<get.length){const t=Math.min(owe[i][1],get[j][1]);pay.push(`${esc(owe[i][0])} trả ${esc(get[j][0])}: <span class="money">${vnd(t)}</span>`);owe[i][1]-=t;get[j][1]-=t;if(owe[i][1]<1)i++;if(get[j][1]<1)j++}
+ const bud=+S.meta.budget||0,cats={};S.expenses.forEach(e=>{const k=CATS[e.cat]?e.cat:"khac";cats[k]=(cats[k]||0)+toVnd(e)});
+ return `<div class="card">${bud?`<div>Ngân sách cả nhóm: <span class="money">${vnd(bud)}</span></div><div class="bar ${spent>bud?"over":""}"><i style="width:${Math.min(100,spent/bud*100)}%"></i></div><div class="${spent>bud?"warn":""}">${spent>bud?"Vượt ngân sách "+vnd(spent-bud):"Còn lại "+vnd(bud-spent)}</div>`:""}
+ <div>Dự tính theo lịch (${n} người): <span class="money">${vnd(plan*n)}</span></div><div>Đã chi thực tế: <span class="money">${vnd(spent)}</span></div>
+ ${Object.entries(cats).map(([k,v])=>`<div class="row between mute"><span>${CATS[k]}</span><span>${vnd(v)}</span></div>`).join("")}
+ <div class="row" style="margin-top:8px"><button class="small" data-a="budget">${bud?"Sửa":"Đặt"} ngân sách</button>${S.expenses.length?`<button class="small" data-a="copyExp">Sao chép bảng chi phí</button>`:""}</div></div>
+ <button class="pri" data-a="editExp">Ghi khoản chi</button>
+ <div class="card"><h2>Ai trả ai</h2>${pay.map(p=>`<div>${p}</div>`).join("")||"<div>Chưa ai nợ ai.</div>"}</div>
+ ${[...S.expenses].sort((a,b)=>b.date.localeCompare(a.date)).map(e=>`<div class="card"><div class="row between"><b>${esc(e.title)}</b><span class="money">${vnd(toVnd(e))}</span></div>
+ <div class="mute">${esc(CATS[e.cat]||"Khác")} · ${esc(e.date)} · ${esc(e.payer)} trả · chia: ${esc((e.split||[]).join(", "))}</div><div class="row"><button class="small" data-a="editExp" data-id="${esc(e.id)}">Sửa</button>${delBtn("expenses",e.id)}</div></div>`).join("")}`}
+
+function vPack(){const list=[...S.packing].sort((a,b)=>a.id.localeCompare(b.id)),done=list.filter(x=>x.done).length;
+ return `<div class="row"><button class="pri" data-a="addPack">Thêm đồ cần mang</button>${list.length?"":`<button data-a="packBasic">Thêm danh sách cơ bản</button>`}</div>
+ <p class="mute">Đã xếp ${done}/${list.length}</p>
+ ${list.map(x=>`<div class="card row between"><label class="row"><input type="checkbox" class="tick" data-pack="${esc(x.id)}" ${x.done?"checked":""}><span class="${x.done?"done":""}">${esc(x.name)}</span></label>${delBtn("packing",x.id)}</div>`).join("")}
+ <div class="card"><h2>Ghi chú chung</h2><div style="white-space:pre-wrap">${esc(S.meta.notes||"Mã đặt phòng, giờ xe, số liên hệ…")}</div><button class="small" data-a="notes">Sửa ghi chú</button></div>`}
+
+function travel(){const c=S.meta.name+" "+cityOf(0);return `<div class="card"><h2>Vé, phòng, thời tiết</h2><div class="row">${ext("https://www.google.com/travel/flights?q="+encodeURIComponent("Vé máy bay đến "+cityOf(0)+" ngày "+dateOf(0).toISOString().slice(0,10)),"Vé máy bay")}${ext("https://vexere.com/","Vé xe (Vexere)")}${ext("https://www.google.com/travel/search?q="+encodeURIComponent("khách sạn "+cityOf(0)),"Khách sạn")}${ext("https://www.google.com/search?q="+encodeURIComponent("dự báo thời tiết "+cityOf(0)),"Thời tiết")}</div></div>`}
+
+const link=()=>location.origin+location.pathname+"#t="+code;
+function vSetup(){const m=S.meta;return `${inst==="available"?`<div class="card"><h2>Ứng dụng trên máy tính</h2><button class="pri" data-a="install">Cài ứng dụng</button></div>`:""}<div class="card"><h2>Chuyến đi</h2><p>${esc(m.name)}<br>Từ ${dshort(0)} đến ${dshort(m.cities.length-1)} (${m.cities.length} ngày)<br>Người đi: ${esc(m.members.join(", "))}</p><button data-a="editTrip">Sửa thông tin</button></div>
+ ${travel()}
+ ${window.claude?`<div class="card"><h2>Mời bạn cùng chỉnh</h2><p>1. Mở app này trên claude.ai bằng trình duyệt, bấm Share.<br>2. Nhập email của bạn đi cùng, chọn <b>Can edit</b>.<br>3. Bạn ấy đăng nhập Claude trên trình duyệt để nhận lời mời.</p><p class="mute">Nút tự tìm địa điểm có thể không chạy trên máy người được mời. Họ vẫn thêm địa điểm, sửa lịch và ghi chi phí được.</p></div>
+ <div class="card"><h2>Đưa ra màn hình iPhone</h2><p>Mở link app trong Safari, bấm nút Chia sẻ, chọn "Thêm vào Màn hình chính".</p></div>`
+ :code?`<div class="card"><h2>Mời người khác cùng chỉnh</h2><p>Gửi mã này cho bạn đi cùng. Ai có mã đều sửa được.</p><p><b>${esc(code)}</b></p><div class="row"><button data-a="copy">Sao chép link mời</button><button data-a="join">Nhập mã chuyến khác</button></div></div>`
+ :`<div class="card"><h2>Dữ liệu</h2><p>Đang lưu riêng trên máy này. Muốn đi chung, hãy cài Firebase theo file hướng dẫn.</p></div>`}`}
+
+function tripForm(){const m=S.meta||{name:"",start:new Date().toLocaleDateString("en-CA"),cities:["","",""],members:["Tôi"]};
+ ask("Thông tin chuyến đi",[["name","Tên chuyến",m.name],["start","Ngày đi",m.start,"date"],["n","Số ngày",m.cities.length,"number"],
+ ["prov","Tỉnh/thành từng ngày (mỗi dòng 1 ngày, dòng cuối áp dụng cho các ngày còn lại)",m.cities.join("\n").trim(),"area"],["members","Người đi (mỗi dòng 1 người)",m.members.join("\n"),"area"]],
+ r=>{const n=Math.min(60,Math.max(1,Math.round(+r.n)||1)),c=r.prov.split("\n").map(s=>s.trim()).filter(Boolean).slice(0,n);while(c.length<n)c.push(c[c.length-1]||"");
+ const mem=names(r.members);
+ setMeta({name:r.name.trim(),start:r.start||m.start,cities:c,members:mem.length?mem:["Tôi"]})})}
+
+function render(){if(!S.meta){$("#title").textContent="Sổ chuyến đi";$("#sub").textContent="";$("#nav").innerHTML="";
+ $("#main").innerHTML=(msg?`<div class="card note" role="status">${esc(msg)}</div>`:"")+`<div class="card"><h2>Chuyến đi mới</h2><p>Nhập tên chuyến, ngày đi, các tỉnh và người đi cùng.</p><div class="row"><button class="pri" data-a="editTrip">Tạo chuyến đi</button>${code?`<button data-a="join">Nhập mã mời</button>`:""}</div></div>`;return}
+ day=Math.min(day,S.meta.cities.length-1);$("#title").textContent=S.meta.name;
+ $("#sub").textContent=`${dshort(0)} – ${dshort(S.meta.cities.length-1)}/${dateOf(S.meta.cities.length-1).getUTCFullYear()} · ${window.claude||code?"Đang đồng bộ chung":"Lưu trên máy này"}`;
+ $("#nav").innerHTML=[["plan","Lịch trình"],["places","Địa điểm"],["money","Chi phí"],["pack","Hành lý"],["setup","Cài đặt"]].map(([k,v])=>`<button role="tab" data-a="tab" data-k="${k}" aria-selected="${tab===k}">${v}</button>`).join("");
+ const sc=$(".days")?.scrollLeft||0;
+ $("#main").innerHTML=(msg?`<div class="card note" role="status">${esc(msg)}</div>`:"")+({plan:vPlan,places:vPlaces,money:vMoney,pack:vPack,setup:vSetup})[tab]();
+ if($(".days"))$(".days").scrollLeft=sc}
+
+function ask(title,fields,save){const f=$("#form");
+ f.innerHTML=`<h2>${esc(title)}</h2>`+fields.map(([k,l,v,t,o])=>t==="sel"?`<label>${l}<select name="${k}">${o.map(([a,b])=>`<option value="${esc(a)}" ${String(a)===String(v)?"selected":""}>${esc(b)}</option>`).join("")}</select></label>`
+ :t==="checks"?`<div class="checks"><div class="mute">${l}</div>${o.map(m=>`<label><input type="checkbox" name="${k}" value="${esc(m)}" ${v.includes(m)?"checked":""}>${esc(m)}</label>`).join("")}</div>`
+ :t==="area"?`<label>${l}<textarea name="${k}" rows="4">${esc(v)}</textarea></label>`
+ :`<label>${l}<input name="${k}" type="${t||"text"}" value="${esc(v)}" ${t==="number"?'min="0" step="any"':""} ${(k==="title"||k==="name")&&title!=="Thêm từ link Google Maps"?"required":""}></label>`).join("")+`<div class="row" style="justify-content:flex-end"><button type="button" id="cancel">Huỷ</button><button class="pri">Lưu</button></div>`;
+ f.onsubmit=e=>{e.preventDefault();const d=new FormData(f),r={};fields.forEach(([k,,,t])=>r[k]=t==="checks"?d.getAll(k):d.get(k));$("#dlg").close();save(r)};
+ $("#cancel").onclick=()=>$("#dlg").close();$("#dlg").showModal()}
+const typeOpts=Object.entries(TYPES),dayOpts=()=>S.meta.cities.map((c,i)=>[i,`${dshort(i)} · ${c}`]);
+function editItem(x){ask(x.id?"Sửa hoạt động":"Thêm hoạt động",[["title","Tên",x.title||""],["day","Ngày",x.day??day,"sel",dayOpts()],["time","Giờ",x.time||"09:00","time"],["type","Loại",x.type||"thamquan","sel",typeOpts],["cost","Giá 1 người (VNĐ)",x.cost||0,"number"],["note","Ghi chú",x.note||""]],r=>put("items",{...x,...r,day:+r.day,cost:+r.cost||0}))}
+
+function auto(){const city=cityOf(day),used=new Set(S.items.map(x=>x.q)),taken=dayItems(day).map(x=>x.time);
+ const pool=S.places.filter(p=>p.city===city&&!used.has(p.q)).sort((a,b)=>(+b.rating||0)-(+a.rating||0));let added=0;
+ [["09:30",["thamquan","choi"]],["12:00",["an"]],["14:00",["thamquan","choi","onsen","mua"]],["16:00",["cafe","mua"]],["18:30",["an"]]].forEach(([t,types])=>{
+  const h=+t.slice(0,2);if(taken.some(u=>Math.abs(+String(u).slice(0,2)-h)<2))return;
+  const i=pool.findIndex(p=>types.includes(p.type)&&!closedAt({time:t,open:p.open,close:p.close}));if(i<0)return;const p=pool.splice(i,1)[0];added++;
+  put("items",{day,time:t,title:p.name,q:p.q,type:p.type,cost:p.cost,note:p.note,open:p.open||"",close:p.close||""})});
+ msg=added?"":`Không còn chỗ trống hoặc hết địa điểm chưa đi ở ${city}. Thêm địa điểm ở tab Địa điểm.`;render()}
+
+async function find(){const city=fCity||cityOf(day);busy=true;msg="";render();
+ try{const have=S.places.filter(p=>p.city===city).map(p=>p.name).join("; ");
+  const r=await ai.json(`Search the web for ${fSrc?"places currently trending on TikTok and Vietnamese social media (only if a source says so), ":"highly rated "}${fType?TYPES[fType]+" (Vietnamese category) ":"restaurants and sights "}places in ${city}, Vietnam, travel month ${dateOf(0).getUTCMonth()+1}. Skip these: ${have}. Only real places you found in sources. Reply with JSON only: an array of up to 5 objects {"name":string,"q":"English name + city for a map search","type":one of ${Object.keys(TYPES).join("|")},"cost":estimated VND per person as number,"rating":star rating out of 5 only if a source shows it else null,"ratingSrc":"site showing that rating" or null,"open":"HH:MM" or null,"close":"HH:MM" or null,"url":"source page https URL","note":"short Vietnamese note on why it is recommended"}`,{webSearch:true});
+  found=(Array.isArray(r)?r:[]).slice(0,5).filter(p=>p&&p.name).map(p=>({city,name:String(p.name),q:String(p.q||p.name+" "+city),type:TYPES[p.type]?p.type:"thamquan",cost:+p.cost||0,note:String(p.note||""),rating:Math.min(5,+p.rating||0),ratingSrc:String(p.ratingSrc||""),open:hhmm(p.open),close:hhmm(p.close),link:https(p.url)?String(p.url):"",mins:60}));
+  if(!found.length)msg="Chưa tìm được chỗ mới. Thử đổi loại hoặc thành phố."}
+ catch(e){msg="Chưa tìm được lúc này. Thử lại sau ít phút."}
+ busy=false;render()}
+
+document.addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(!b)return;
+ if(b.dataset.a==="editTrip")return tripForm();
+ if(b.dataset.a==="join")return ask("Nhập mã mời",[["t","Mã chuyến đi",""]],r=>{const t=r.t.trim();if(/^[a-z0-9]{20,}$/.test(t)){try{localStorage.setItem("code",t)}catch(e){}location.hash="t="+t;location.reload()}});
+ if(!S.meta)return;
+ if(b.dataset.a==="copy")return navigator.clipboard.writeText(link()).then(()=>{b.textContent="Đã sao chép"}).catch(()=>{b.textContent="Không sao chép được"});const{a,id,i,k,col}=b.dataset,get=c=>S[c].find(x=>x.id===id)||{};
+ if(a!=="del")armed="";
+ if(a==="tab"){tab=k;msg="";render()}
+ if(a==="day"){day=+i;msg="";render()}
+ if(a==="del"){if(armed===id){armed="";del(col,id)}else{armed=id;render()}}
+ if(a==="auto")auto();
+ if(a==="install")desk.install.request().then(()=>desk.install.state()).then(s=>{inst=s;render()}).catch(()=>{msg="Chưa cài được. Thử lại sau.";render()});
+ if(a==="city")ask("Tỉnh/thành của ngày này",[["city","Tên tỉnh/thành",cityOf(day)]],r=>{if(r.city.trim()){const c=[...S.meta.cities];c[day]=r.city.trim();setMeta({cities:c})}});
+ if(a==="editItem")editItem(id?get("items"):{});
+ if(a==="toPlan"){const p=get("places");const d=S.meta.cities.findIndex((c,i)=>cityOf(i)===p.city);editItem({title:p.name,q:p.q,type:p.type,cost:p.cost,note:p.note,open:p.open,close:p.close,day:cityOf(day)===p.city||d<0?day:d})}
+ if(a==="editPlace")placeForm(id?get("places"):{});
+ if(a==="paste")pasteForm();
+ if(a==="enrich")enrich(id);
+ if(a==="keep"){put("places",found.splice(+i,1)[0]);render()}
+ if(a==="keepAll"){found.splice(0).forEach(p=>put("places",p));render()}
+ if(a==="find")find();
+ if(a==="budget")ask("Ngân sách cả chuyến",[["budget","Tổng cho cả nhóm (VNĐ)",S.meta.budget||"","number"]],r=>setMeta({budget:+r.budget||0}));
+ if(a==="copyExp"){const t=["Ngày\tKhoản chi\tLoại\tNgười trả\tSố tiền (VNĐ)\tChia cho",...S.expenses.map(e=>[e.date,e.title,CATS[e.cat]||"Khác",e.payer,toVnd(e),(e.split||[]).join(", ")].map(v=>String(v).replace(/[\t\n]/g," ").replace(/^[=+@-]/,"'$&")).join("\t"))].join("\n");navigator.clipboard.writeText(t).then(()=>{b.textContent="Đã sao chép, dán vào Google Sheet"}).catch(()=>{b.textContent="Không sao chép được"})}
+ if(a==="addPack")ask("Đồ cần mang",[["name","Tên (mỗi lần một món)",""]],r=>{if(r.name.trim())put("packing",{name:r.name.trim(),done:false})});
+ if(a==="packBasic")["CCCD / giấy tờ","Sạc điện thoại, pin dự phòng","Thuốc cá nhân","Quần áo","Đồ vệ sinh cá nhân","Kem chống nắng, áo mưa"].forEach((name,n)=>put("packing",{id:"b"+n,name,done:false}));
+ if(a==="notes")ask("Ghi chú chung",[["notes","Ghi chú",S.meta.notes||"","area"]],r=>setMeta({notes:r.notes}));
+ if(a==="editExp"){const x=id?get("expenses"):{},m=S.meta.members;ask("Khoản chi",[["title","Chi cho việc gì",x.title||""],["amount","Số tiền (VNĐ)",x.amount||"","number"],["cat","Loại",x.cat||"an","sel",Object.entries(CATS)],["date","Ngày chi",x.date||new Date().toLocaleDateString("en-CA"),"date"],["payer","Người trả",x.payer||m[0],"sel",m.map(v=>[v,v])],["split","Chia cho",x.split||m,"checks",m]],r=>put("expenses",{...x,...r,amount:+r.amount||0}))}});
+document.addEventListener("change",e=>{if(e.target.id==="fc"){fCity=e.target.value;found=[];render()}if(e.target.id==="ft"){fType=e.target.value;render()}if(e.target.id==="fs"){fSrc=e.target.value}if(e.target.dataset.pack){const x=S.packing.find(p=>p.id===e.target.dataset.pack);if(x)put("packing",{...x,done:e.target.checked})}});
+
+let code="";
+const KEY="sochuyendi";
+function local(){try{const d=JSON.parse(localStorage.getItem(KEY));if(d){S={...S,...d};if(S.meta)S.meta=fixMeta(S.meta)}}catch(e){}render()}
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){msg="Máy không cho lưu dữ liệu. Tắt chế độ duyệt riêng tư rồi thử lại."}}
+const script=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=no;document.head.appendChild(s)});
+async function firebaseDb(cfg){const v="https://www.gstatic.com/firebasejs/10.12.2/firebase-";
+ for(const m of["app","auth","firestore"])await script(v+m+"-compat.js");
+ firebase.initializeApp(cfg);await firebase.auth().signInAnonymously();
+ const fs=firebase.firestore();await fs.enablePersistence().catch(()=>{});
+ let saved="";try{saved=localStorage.getItem("code")||""}catch(e){}
+ code=(location.hash.match(/^#t=([a-z0-9]{20,})$/)||[])[1]||saved||[...crypto.getRandomValues(new Uint8Array(24))].map(x=>(x%36).toString(36)).join("");
+ try{localStorage.setItem("code",code)}catch(e){}
+ history.replaceState(null,"","#t="+code);
+ const root=fs.collection("trips").doc(code);
+ return{doc:p=>{const[c,i]=p.split("/");return root.collection(c).doc(i)},collection:c=>root.collection(c)}}
+(async()=>{
+ const c=window.claude;
+ if(c){
+  c.use("sample").then(async s=>{if(!s)return;const l=await s.limits().catch(()=>null);if(l?.webSearch){ai=s;if(S.meta)render()}});
+  c.use("desktop").then(async d=>{if(!d?.install)return;desk=d;inst=await d.install.state().catch(()=>"");if(S.meta)render()});
+  db=await c.use("db");
+  if(!db){render();return}
+ }else{
+  if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+  try{await script("config.js")}catch(e){}
+  if(window.FIREBASE_CONFIG){try{db=await firebaseDb(window.FIREBASE_CONFIG)}catch(e){msg="Chưa kết nối được Firebase. Kiểm tra mạng và file config.js, rồi mở lại.";$("#main").textContent=msg;return}}
+  if(!db)return local();
+ }
+ const fail=()=>{msg="Mất kết nối dữ liệu. Mở lại trang để thử lại.";render()};
+ db.doc("trip/meta").onSnapshot(s=>{S.meta=s.exists?fixMeta(s.data()):null;render()},fail);
+ for(const col of["places","items","expenses","packing"])db.collection(col).onSnapshot(q=>{S[col]=q.docs.map(d=>({...d.data()}));if(S.meta)render()},fail);
+})();
+</script></body></html>
