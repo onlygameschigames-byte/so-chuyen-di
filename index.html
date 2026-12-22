@@ -30,8 +30,9 @@ dialog::backdrop{background:rgba(8,12,18,.55)}dialog label.f{display:block;font-
 label.f input,label.f select,label.f textarea{display:block;width:100%;min-width:0;max-width:100%;margin-top:4px;color:var(--ink);font-size:16px}
 input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;text-align:left}
 details summary{cursor:pointer;color:var(--accent);padding:10px 0;min-height:44px}
+.up{display:block;position:relative;overflow:hidden;text-align:center;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:8px;cursor:pointer}.up:focus-within{outline:2px solid var(--accent)}.up input{position:absolute;inset:0;opacity:0;cursor:pointer}
 dialog .foot{display:flex;gap:8px;margin-top:16px}dialog .foot button{flex:1}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));max-width:608px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:center;justify-content:space-between;z-index:3}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));max-width:608px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:center;justify-content:space-between;z-index:3;overflow-wrap:anywhere}#toast span{min-width:0}
 #toast button{background:none;border:0;color:inherit;font-weight:700;text-decoration:underline;padding:4px;min-height:32px;flex:none}
 </style></head><body>
 <header><h1 id="title">Sổ chuyến đi</h1><div class="mute" id="sub">Đang tải…</div></header>
@@ -72,15 +73,16 @@ async function call(path,body){const base=apiUrl();if(!base)throw Object.assign(
 /* Sao, giờ, địa chỉ, ảnh luôn lấy mới từ Google Maps. Chỉ giữ trong bộ nhớ khi app đang mở; dữ liệu chuyến đi chỉ lưu mã địa điểm (gpid). */
 const live=new Map();let renderT=0,io=null;
 const L=p=>{const v=p&&live.get(p.id);return v&&!v.then&&!v.error?v:null};
-function load(p){if(!p||!apiUrl())return Promise.resolve(null);const had=live.get(p.id);if(had)return Promise.resolve(had);
+let noKey=false;
+function load(p){if(!p||!apiUrl()||noKey)return Promise.resolve(null);const had=live.get(p.id);if(had)return Promise.resolve(had);
  const job=(async()=>{try{
   let id=p.gpid;if(!id&&https(p.maps)){try{const r=await call("/resolve",{url:p.maps});id=r.places[0].placeId}catch(e){if(["key","quota","nokey"].includes(e.code))throw e}}
   const v=await call("/place",id?{placeId:id}:{q:[p.name,p.address,p.city].filter(Boolean).join(", ")});live.set(p.id,v);mapsErr="";
   const cur=S.places.find(x=>x.id===p.id);if(cur&&cur.gpid!==v.placeId)put("places",{...cur,gpid:v.placeId});return v}
-  catch(e){const v={error:e.message,code:e.code};live.set(p.id,v);if(["key","quota","nokey"].includes(e.code))mapsErr=e.message;return v}
+  catch(e){const v={error:e.message,code:e.code};live.set(p.id,v);if(e.code==="nokey"){noKey=true;live.clear()}else if(["key","quota"].includes(e.code))mapsErr=e.message;return v}
   finally{clearTimeout(renderT);renderT=setTimeout(render,120)}})();
  live.set(p.id,job);return job}
-function watch(){if(io)io.disconnect();if(!apiUrl())return;io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){io.unobserve(e.target);load(S.places.find(p=>p.id===e.target.dataset.live))}}),{rootMargin:"80px"});
+function watch(){if(io)io.disconnect();if(!apiUrl()||noKey)return;io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){io.unobserve(e.target);load(S.places.find(p=>p.id===e.target.dataset.live))}}),{rootMargin:"80px"});
  document.querySelectorAll("[data-live]").forEach(el=>{if(!live.has(el.dataset.live))io.observe(el)})}
 const pad=n=>String(n||0).padStart(2,"0"),hm=x=>pad(x.hour)+":"+pad(x.minute);
 /* giờ mở cửa của một thứ trong tuần: null = không biết, [] = nghỉ */
@@ -90,9 +92,9 @@ const spanText=s=>!s?"":!s.length?"Nghỉ":s[0][1]==="24:00"&&s[0][0]==="00:00"?
 const shut=(s,t)=>!!s&&!!t&&!s.some(([a,b])=>a<b?t>=a&&t<b:t>=a||t<b);
 const stars=p=>{const v=L(p),r=v?v.rating:+p.rating;return r?`<b style="display:inline">${String(r).replace(".",",")}★</b>${v&&v.count?" ("+v.count.toLocaleString("vi-VN")+")":""}`:""};
 const addr=p=>(L(p)||{}).address||p.address||"";
-const own=p=>/^(https:\/\/|data:image\/)/.test(p.photo||"")&&!/wikipedia|wikimedia/.test(p.photo+(p.photoUrl||""))?p.photo:"";
+const wiki=p=>/wikipedia|wikimedia/.test((p.photo||"")+(p.photoUrl||"")),own=p=>/^(https:\/\/|data:image\/)/.test(p.photo||"")&&!(wiki(p)&&(L(p)||{}).photo)?p.photo:"";
 const pic=(p,c)=>{const v=L(p),s=own(p)||(v&&v.photo);return s?`<img class="${c}" src="${esc(s)}" alt="" loading="lazy">`:""};
-const cred=(p,links)=>{const v=L(p);if(!v)return"";const a=!own(p)&&v.photo&&v.author?"Ảnh: "+(links&&https(v.authorUrl)?ext(v.authorUrl,esc(v.author)):esc(v.author))+" · ":"";return`<div class="cred">${a}<span translate="no">Google Maps</span></div>`};
+const cred=(p,links)=>{const v=L(p);if(!v)return own(p)&&wiki(p)?`<div class="cred">Ảnh: ${links&&https(p.photoUrl)?ext(p.photoUrl,"Wikipedia"):"Wikipedia"}</div>`:"";const a=!own(p)&&v.photo&&v.author?"Ảnh: "+(links&&https(v.authorUrl)?ext(v.authorUrl,esc(v.author)):esc(v.author))+" · ":"";return`<div class="cred">${a}<span translate="no">Google Maps</span></div>`};
 const placeOf=x=>S.places.find(p=>x.pid?p.id===x.pid:x.q&&p.q===x.q);
 const mapUrl=p=>{const v=L(p);if(v&&https(v.maps))return v.maps;if(https(p.maps))return p.maps;return"https://www.google.com/maps/search/?"+new URLSearchParams({api:"1",query:[p.name,p.address||p.city].filter(Boolean).join(", "),...(p.gpid?{query_place_id:p.gpid}:{})})};
 
@@ -104,6 +106,10 @@ const urlIn=t=>(String(t).match(/https?:\/\/[^\s<>"]+/)||[""])[0];
 function pickCity(p){const text=plain([p.address,p.city].join(" ")),list=[...new Set(S.meta.cities.filter(Boolean))];return list.find(c=>text.includes(plain(c)))||p.city||cityOf(day)}
 const same=(a,b)=>a.placeId&&b.gpid?a.placeId===b.gpid:plain(a.name)===plain(b.name)&&(!a.address||!b.address||plain(a.address)===plain(b.address));
 function savePlace(p,extra){return put("places",{name:p.name||"Địa điểm",city:pickCity(p),type:TYPES[p.type]?p.type:"an",address:p.address||"",note:p.note||"",cost:0,gpid:p.placeId||"",...extra})}
+/* sửa những chỗ bản cũ lưu nhầm mã thành tên */
+const fixed=new Set();function repair(){if(!apiUrl())return;S.places.filter(p=>/^Eg[\w-]{38,}$/.test(p.name)&&https(p.maps)&&!fixed.has(p.id)).forEach(async p=>{fixed.add(p.id);
+ try{const g=(await call("/resolve",{url:p.maps})).places[0],cur=S.places.find(x=>x.id===p.id);if(!cur||!g.name||/^Eg[\w-]{38,}$/.test(g.name))return;put("places",{...cur,name:g.name,address:g.address,gpid:g.placeId,city:pickCity(g)});S.items.filter(x=>x.pid===p.id).forEach(x=>put("items",{...x,title:g.name}))}catch(e){}})}
+const nameSheet=url=>ask("Quán này tên gì?",[["name","Google Maps không ghi tên trong link này","","text",'required placeholder="Tên quán"']],r=>{const o=savePlace({name:r.name},{maps:url});toast("Đã lưu "+o.name)});
 async function addFrom(text,frames){const url=urlIn(text);if(busy)return;if(!url&&!frames)return addSheet(text,"Chưa thấy link. Dán lại link Google Maps, TikTok hoặc Instagram.");
  busy=frames?"Đang đọc chữ trong video, ảnh…":isMaps(url)?"Đang lấy thông tin từ Google Maps…":"Đang tìm địa điểm trong video…";tab="places";open="";render();
  try{
@@ -114,8 +120,8 @@ async function addFrom(text,frames){const url=urlIn(text);if(busy)return;if(!url
    const o=savePlace(g,{maps:url});render();const v=await load(o);
    if(v&&!v.error){const cur=S.places.find(p=>p.id===o.id)||o,fix={type:v.type||cur.type,city:pickCity({address:v.address,city:cur.city})};if(fix.type!==cur.type||fix.city!==cur.city)put("places",{...cur,gpid:v.placeId,...fix})}
    toast("Đã lưu "+((v&&v.name)||o.name),"Sửa",()=>placeForm(S.places.find(p=>p.id===o.id)||o))}
-  else pickSheet(r.places,url)}
- catch(e){busy="";render();addSheet(text,e.message,e.code==="media")}}
+  else pickSheet(r.places,url,frames)}
+ catch(e){busy="";render();if(e.code==="noname")return nameSheet(url);addSheet(text,e.message,e.code==="media")}}
 function sheet(html,submit){const f=$("#form");f.innerHTML=html;f.onsubmit=e=>{e.preventDefault();submit&&submit(new FormData(f))};const c=f.querySelector("[data-close]");if(c)c.onclick=()=>$("#dlg").close();if(!$("#dlg").open)$("#dlg").showModal();$("#dlg").scrollTop=0;return f}
 const foot=t=>`<div class="foot"><button type="button" data-close>Huỷ</button><button class="pri">${t}</button></div>`;
 function addSheet(text="",err="",media){const f=sheet(`<h2>Thêm địa điểm</h2>${err?`<p class="warn" role="alert">${esc(err)}</p>`:""}
@@ -134,8 +140,11 @@ async function framesOf(files){const out=[],cv=document.createElement("canvas"),
    const n=Math.max(1,Math.floor(12/files.length)),len=Number.isFinite(v.duration)?v.duration:0;for(let i=0;i<n;i++){const s=wait(v,"seeked");v.currentTime=len*(i+.5)/n;await s;grab(v,v.videoWidth,v.videoHeight,900)}}
   else{const im=new Image(),r=wait(im,"load");im.src=u;await r;grab(im,im.width,im.height,1400)}}finally{URL.revokeObjectURL(u)}}
  if(!out.length)throw new Error("trống");return out.slice(0,16)}
-function pickSheet(list,url){sheet(`<h2>Tìm thấy ${list.length} địa điểm</h2><p class="mute">Bỏ chọn chỗ bạn không muốn lưu.</p>${list.map((p,i)=>{const dup=S.places.some(x=>same(p,x));return`<label class="check"><input type="checkbox" name="i" value="${i}" ${dup?"":"checked"}><span><b>${esc(p.name)}</b><br><span class="mute">${esc([p.address||p.city,p.note].filter(Boolean).join(" · "))}${dup?" · Đã có":""}${!p.placeId?" · Chưa thấy trên Google Maps":""}</span></span></label>`}).join("")}${foot("Lưu")}`,
- d=>{const c=d.getAll("i").map(i=>list[+i]);$("#dlg").close();c.forEach(p=>savePlace(p,{link:https(url)?url:""}));if(c.length)toast(`Đã lưu ${c.length} địa điểm`)});render()}
+function pickSheet(list,url,frames){sheet(`<h2>Tìm thấy ${list.length} địa điểm</h2><p class="mute">Bỏ chọn chỗ bạn không muốn lưu.</p>${list.map((p,i)=>{const dup=S.places.some(x=>same(p,x));return`<label class="check"><input type="checkbox" name="i" value="${i}" ${dup?"":"checked"}><span><b>${esc(p.name)}</b><br><span class="mute">${esc([p.address||p.city,p.note].filter(Boolean).join(" · "))}${dup?" · Đã có":""}${!p.placeId?" · Chưa thấy trên Google Maps":""}</span></span></label>`}).join("")}${foot("Lưu")}`,
+ d=>{const c=d.getAll("i").map(i=>list[+i]);$("#dlg").close();c.forEach(async p=>{const f=frames&&frames[p.image];let photo="";if(f)try{photo=await smallPhoto("data:image/jpeg;base64,"+f)}catch(e){}savePlace(p,{link:https(url)?url:"",photo})});if(c.length)toast(`Đã lưu ${c.length} địa điểm`)});render()}
+/* ảnh người dùng chọn, thu nhỏ rồi lưu cùng địa điểm */
+async function smallPhoto(src){const im=new Image();await new Promise((ok,no)=>{im.onload=ok;im.onerror=no;im.src=src});const k=Math.min(1,800/Math.max(im.width,im.height)),cv=document.createElement("canvas");cv.width=im.width*k;cv.height=im.height*k;cv.getContext("2d").drawImage(im,0,0,cv.width,cv.height);return cv.toDataURL("image/jpeg",.7)}
+async function setPhoto(id,file){const u=URL.createObjectURL(file);try{const photo=await smallPhoto(u),cur=S.places.find(p=>p.id===id);if(cur)put("places",{...cur,photo,photoUrl:""})}catch(e){toast("Không mở được ảnh này. Thử ảnh khác.")}finally{URL.revokeObjectURL(u)}}
 async function pasteAdd(){let t="";try{t=await navigator.clipboard.readText()}catch(e){}const u=urlIn(t);if(u&&(isMaps(u)||/tiktok\.com|instagram\.com|youtu|facebook\.com|fb\.watch/.test(u)))addFrom(t);else addSheet()}
 
 /* ---- màn hình ---- */
@@ -165,7 +174,7 @@ function vDetail(p){const v=L(p),raw=live.get(p.id),wd=dateOf(day).getUTCDay(),s
  ${addr(p)?`<p>${esc(addr(p))}</p>`:""}${p.desc?`<p>${esc(p.desc)}</p>`:""}${p.tips?`<p>${esc(p.tips)}</p>`:""}${p.note?`<p>${esc(p.note)}</p>`:""}${+p.cost?`<p>${money(+p.cost)} / người</p>`:""}
  ${v&&v.name&&plain(v.name)!==plain(p.name)?`<p class="mute">Trên Google Maps: ${esc(v.name)}. Sai chỗ thì bấm Sửa và dán link đúng.</p>`:""}${cred(p,true)}
  <p class="row">${ext(mapUrl(p),"Mở Google Maps")}${https(p.link)?ext(p.link,"Xem lại video"):""}</p>
- <button class="pri wide" data-a="toPlan" data-id="${esc(p.id)}">Đưa vào lịch</button><div class="row between gap"><button class="text" data-a="editPlace" data-id="${esc(p.id)}">Sửa</button><button class="text" data-a="del" data-col="places" data-id="${esc(p.id)}">Xoá</button></div></div>`}
+ ${noKey?`<p class="mute">Xem sao và giờ mở cửa trên Google Maps.</p>`:""}<button class="pri wide" data-a="toPlan" data-id="${esc(p.id)}">Đưa vào lịch</button><label class="up">${own(p)?"Đổi ảnh":"Thêm ảnh"}<input type="file" accept="image/*" data-photo="${esc(p.id)}"></label><div class="row between gap"><button class="text" data-a="editPlace" data-id="${esc(p.id)}">Sửa</button><button class="text" data-a="del" data-col="places" data-id="${esc(p.id)}">Xoá</button></div></div>`}
 const amt=e=>+e.amount||0;
 function settle(){const mem=S.meta.members,bal=Object.fromEntries(mem.map(m=>[m,0]));let skip=0;
  S.expenses.forEach(e=>{const sp=(e.split||[]).filter(m=>m in bal);if(!(e.payer in bal)||!sp.length){skip++;return}bal[e.payer]+=amt(e);sp.forEach(m=>bal[m]-=amt(e)/sp.length)});
@@ -220,7 +229,7 @@ function tripForm(){const m=S.meta,old=m?[...new Set(m.cities.filter(Boolean))].
 function expForm(x){const m=S.meta.members,who=v=>[...new Set([...m,...(v||[])])];ask(x.id?"Sửa khoản chi":"Ghi khoản chi",[["amount","Số tiền (VNĐ)",x.amount||0,"money","required"],["title","Chi cho việc gì",x.title||"","text","required"],["payer","Người trả",x.payer||m[0],"sel",who([x.payer].filter(Boolean)).map(v=>[v,v])]],
  r=>put("expenses",{...x,...r,split:r.split.length?r.split:m}),{more:[["split","Chia cho",x.split||m,"checks",who(x.split)],["cat","Loại",x.cat||"an","sel",Object.entries(CATS)],["date","Ngày chi",x.date||today(),"date"]],del:x.id?()=>del("expenses",x.id):null})}
 function apiForm(){ask("Máy chủ đọc link",[["u","Địa chỉ máy chủ",apiUrl(),"url",'required placeholder="https://ten.workers.dev"']],async r=>{const u=r.u.replace(/\/+$/,"");let j;try{j=await(await fetch(u+"/")).json()}catch(e){}
- if(!https(u)||!j||!j.ok)return toast("Không thấy máy chủ ở địa chỉ này.","Sửa lại",apiForm);store.set("api",u);live.clear();mapsErr="";setMeta({api:u});toast(j.maps&&j.gemini?"Đã nối máy chủ.":"Đã nối, nhưng máy chủ còn thiếu "+[!j.maps&&"MAPS_KEY",!j.gemini&&"GEMINI_KEY"].filter(Boolean).join(" và ")+".")},{ok:"Nối"})}
+ if(!https(u)||!j||!j.ok)return toast("Không thấy máy chủ ở địa chỉ này.","Sửa lại",apiForm);store.set("api",u);live.clear();mapsErr="";noKey=!j.maps;setMeta({api:u});toast(j.maps&&j.gemini?"Đã nối máy chủ.":"Đã nối, nhưng máy chủ còn thiếu "+[!j.maps&&"MAPS_KEY",!j.gemini&&"GEMINI_KEY"].filter(Boolean).join(" và ")+".")},{ok:"Nối"})}
 const goTrip=t=>{store.set("code",t);location.hash="t="+t;location.reload()},newCode=()=>[...crypto.getRandomValues(new Uint8Array(24))].map(x=>(x%36).toString(36)).join("");
 document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]");if(!b)return;const{a,id,i,k,col}=b.dataset,get=c=>S[c].find(x=>x.id===id)||{};
  if(a==="editTrip")return tripForm();
@@ -248,7 +257,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
  if(a==="switch")goTrip(id);
  if(a==="newTrip")goTrip(newCode());
  if(a==="share"){const url=location.origin+location.pathname+"#t="+code;try{if(navigator.share)await navigator.share({title:S.meta.name,url});else{await navigator.clipboard.writeText(url);toast("Đã sao chép link mời.")}}catch(e){if(e.name!=="AbortError")toast("Chưa gửi được link.")}}});
-document.addEventListener("change",e=>{const x=e.target.dataset.pack&&S.packing.find(p=>p.id===e.target.dataset.pack);if(x)put("packing",{...x,done:e.target.checked})});
+document.addEventListener("change",e=>{const f=e.target.dataset.photo&&e.target.files[0];if(f)return setPhoto(e.target.dataset.photo,f);const x=e.target.dataset.pack&&S.packing.find(p=>p.id===e.target.dataset.pack);if(x)put("packing",{...x,done:e.target.checked})});
 document.addEventListener("input",e=>{if("money"in e.target.dataset){const n=e.target.value.replace(/\D/g,"").slice(0,12);e.target.value=n?(+n).toLocaleString("vi-VN"):""}});
 
 /* ---- khởi động ---- */
@@ -264,6 +273,6 @@ async function firebaseDb(cfg){for(const m of["app","auth","firestore"])await sc
  if(!window.FIREBASE_CONFIG){try{const d=JSON.parse(store.get("sochuyendi"));if(d){S={...S,...d};if(S.meta)S.meta=fixMeta(S.meta)}}catch(e){}return render()}
  try{db=await firebaseDb(window.FIREBASE_CONFIG)}catch(e){$("#sub").textContent="";$("#main").innerHTML=`<div class="card"><p>Chưa kết nối được dữ liệu chuyến đi. Kiểm tra mạng rồi thử lại.</p><button class="pri" onclick="location.reload()">Thử lại</button></div>`;return}
  const fail=()=>toast("Mất kết nối dữ liệu.","Tải lại",()=>location.reload());
- db.doc("trip/meta").onSnapshot(s=>{S.meta=s.exists?fixMeta(s.data()):null;if(S.meta){store.set("trips",JSON.stringify([{code,name:S.meta.name},...trips().filter(t=>t.code!==code)].slice(0,30)));if(S.meta.api&&!store.get("api"))store.set("api",S.meta.api)}render()},fail);
- for(const c of["places","items","expenses","packing"])db.collection(c).onSnapshot(q=>{S[c]=q.docs.map(d=>d.data());if(S.meta)render()},fail)})();
+ db.doc("trip/meta").onSnapshot(s=>{S.meta=s.exists?fixMeta(s.data()):null;if(S.meta){store.set("trips",JSON.stringify([{code,name:S.meta.name},...trips().filter(t=>t.code!==code)].slice(0,30)));if(S.meta.api&&!store.get("api"))store.set("api",S.meta.api)}render();if(S.meta)repair()},fail);
+ for(const c of["places","items","expenses","packing"])db.collection(c).onSnapshot(q=>{S[c]=q.docs.map(d=>d.data());if(S.meta){render();if(c==="places")repair()}},fail)})();
 </script></body></html>
